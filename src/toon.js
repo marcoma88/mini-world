@@ -1,0 +1,56 @@
+import * as THREE from 'three';
+
+// 三段色阶的卡通光影
+const gradientMap = (() => {
+  const tex = new THREE.DataTexture(new Uint8Array([90, 170, 255]), 3, 1, THREE.RedFormat);
+  tex.minFilter = tex.magFilter = THREE.NearestFilter;
+  tex.needsUpdate = true;
+  return tex;
+})();
+
+export function toon(color, extra = {}) {
+  return new THREE.MeshToonMaterial({ color, gradientMap, ...extra });
+}
+
+const outlineMat = new THREE.MeshBasicMaterial({ color: 0x3a2414, side: THREE.BackSide });
+
+/** 反向外壳描边：在物件外面套一个稍大的、只画背面的深色外壳 */
+export function outline(mesh, t = 0.035) {
+  const g = mesh.geometry;
+  g.computeBoundingBox();
+  const s = new THREE.Vector3();
+  g.boundingBox.getSize(s);
+  const o = new THREE.Mesh(g, outlineMat);
+  o.scale.set(
+    s.x > 1e-4 ? 1 + (2 * t) / s.x : 1,
+    s.y > 1e-4 ? 1 + (2 * t) / s.y : 1,
+    s.z > 1e-4 ? 1 + (2 * t) / s.z : 1,
+  );
+  o.raycast = () => {};
+  mesh.add(o);
+  return mesh;
+}
+
+/** 快捷建一个带描边、有阴影的卡通零件 */
+export function part(geo, color, { t = 0.035, noOutline = false, extra } = {}) {
+  const m = new THREE.Mesh(geo, toon(color, extra));
+  m.castShadow = true;
+  m.receiveShadow = true;
+  if (!noOutline) outline(m, t);
+  return m;
+}
+
+/** 用 canvas 画图做贴图 */
+export function canvasTexture(w, h, draw, repeat) {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  if (repeat) {
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeat[0], repeat[1]);
+  }
+  return tex;
+}

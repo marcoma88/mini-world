@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#f6e3c4" />
+  <title>迷你世界 Mini World</title>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #f6e3c4; overscroll-behavior: none;
+      font-family: "Arial Rounded MT Bold", "PingFang SC", "Microsoft YaHei", sans-serif; }
+    #app canvas { display: block; touch-action: none; }
+
+    .panel { position: fixed; background: rgba(255, 250, 240, 0.88); border: 3px solid #3a2414; border-radius: 16px;
+      padding: 6px 12px; color: #3a2414; font-weight: 800; box-shadow: 0 4px 0 #3a2414; }
+    #hud-left { top: max(12px, env(safe-area-inset-top)); left: 12px; display: flex; flex-direction: column; gap: 4px; }
+    #hearts { font-size: 22px; letter-spacing: 1px; }
+    .heart.full::before { content: "❤️"; } .heart.half::before { content: "💔"; } .heart.empty::before { content: "🤍"; }
+    #xp, #bugs { font-size: 15px; }
+    #weapon { bottom: max(14px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); font-size: 16px; white-space: nowrap; }
+    .wicon { font-size: 20px; margin-right: 4px; }
+
+    #boss { display: none; top: max(14px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: min(60vw, 420px); text-align: center; }
+    #boss-name { font-size: 15px; margin-bottom: 4px; }
+    #boss-bar { height: 14px; border: 2px solid #3a2414; border-radius: 8px; background: #fff; overflow: hidden; }
+    #boss-fill { height: 100%; width: 100%; background: linear-gradient(#ff7a5c, #e2302a); transition: width .15s; }
+
+    #btn-mute { top: max(12px, env(safe-area-inset-top)); right: 12px; font-size: 20px; padding: 4px 10px; cursor: pointer; z-index: 4; font-family: inherit; }
+    @media (pointer: coarse) { #btn-mute { top: calc(max(12px, env(safe-area-inset-top)) + 54px); } }
+    #toast { position: fixed; top: 22%; left: 50%; transform: translate(-50%, -10px); opacity: 0; transition: all .25s;
+      background: #ffe970; border: 3px solid #3a2414; border-radius: 14px; padding: 8px 16px; font-weight: 800; color: #3a2414;
+      box-shadow: 0 4px 0 #3a2414; pointer-events: none; text-align: center; max-width: 86vw; }
+    #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+    #hurt { position: fixed; inset: 0; pointer-events: none; box-shadow: inset 0 0 120px 30px rgba(255, 30, 30, .55); opacity: 0; }
+    #hurt.on { animation: hurt .5s ease-out; }
+    @keyframes hurt { from { opacity: 1; } to { opacity: 0; } }
+
+    #floaters { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+    .floater { position: absolute; left: 0; top: 0; font-weight: 900; font-size: 24px; color: #fff;
+      -webkit-text-stroke: 2px #3a2414; text-shadow: 0 3px 0 #3a2414; white-space: nowrap; }
+    .floater.xp { color: #ffe14a; font-size: 20px; }
+    .floater.hurt { color: #ff5a4a; }
+    .floater.big { font-size: 34px; color: #ffb02e; }
+
+    /* 手机按钮 */
+    .touch { display: none; }
+    @media (pointer: coarse) {
+      .touch { display: flex; } #keys-hint { display: none; }
+      #weapon { top: max(12px, env(safe-area-inset-top)); bottom: auto; left: auto; right: 12px; transform: none; }
+      #boss { top: calc(max(12px, env(safe-area-inset-top)) + 118px); width: 80vw; }
+    }
+    .btn { position: fixed; border-radius: 50%; border: 3px solid #3a2414; box-shadow: 0 5px 0 #3a2414; align-items: center; justify-content: center;
+      font-size: 30px; font-weight: 900; color: #3a2414; touch-action: none; }
+    .btn:active { transform: translateY(4px); box-shadow: 0 1px 0 #3a2414; }
+    #btn-attack { right: 26px; bottom: calc(36px + env(safe-area-inset-bottom)); width: 86px; height: 86px; background: #ff8a5c; }
+    #btn-jump { right: 124px; bottom: calc(22px + env(safe-area-inset-bottom)); width: 68px; height: 68px; background: #7ad1ff; font-size: 26px; }
+    #btn-swap { right: 40px; bottom: calc(140px + env(safe-area-inset-bottom)); width: 58px; height: 58px; background: #ffe970; font-size: 24px; }
+    #joy { display: none; position: fixed; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%;
+      background: rgba(255, 255, 255, .35); border: 3px solid rgba(58, 36, 20, .5); pointer-events: none; }
+    #joy-knob { position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; border-radius: 50%; background: rgba(255, 250, 240, .95);
+      border: 3px solid #3a2414; transform: translate(-50%, -50%); }
+    #keys-hint { position: fixed; right: 12px; bottom: 12px; font-size: 12px; line-height: 1.5; color: #3a2414; opacity: .75; text-align: right; font-weight: 700; }
+
+    /* 开始 / 过关画面 */
+    .overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column;
+      background: radial-gradient(circle, rgba(255, 244, 220, .7), rgba(120, 70, 30, .6)); text-align: center; padding: 20px; }
+    .overlay h1 { margin: 0; font-size: clamp(38px, 9vw, 72px); color: #ffe14a; -webkit-text-stroke: 3px #3a2414; text-shadow: 0 6px 0 #3a2414; }
+    .overlay h2 { margin: 6px 0 18px; color: #fff; -webkit-text-stroke: 1px #3a2414; text-shadow: 0 3px 0 #3a2414; font-size: clamp(18px, 4.5vw, 28px); }
+    .overlay p { background: rgba(255, 250, 240, .9); border: 3px solid #3a2414; border-radius: 14px; padding: 10px 16px; color: #3a2414;
+      font-weight: 700; max-width: 440px; line-height: 1.6; margin: 0 0 18px; }
+    .big-btn { font: inherit; font-size: 24px; font-weight: 900; padding: 12px 34px; border-radius: 40px; border: 3px solid #3a2414;
+      background: #ff8a5c; color: #fff; -webkit-text-stroke: 1px #3a2414; box-shadow: 0 6px 0 #3a2414; cursor: pointer; }
+    .big-btn:active { transform: translateY(5px); box-shadow: 0 1px 0 #3a2414; }
+    #win { display: none; }
+    .btn-row { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
+    .big-btn.alt { background: #7ad1ff; }
+    #start-stats { margin: -6px 0 14px; color: #fff; font-weight: 900; -webkit-text-stroke: 1px #3a2414; font-size: 18px; }
+    #win-lvup { color: #e2302a; }
+
+    /* 人物等级 HUD */
+    #xp { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+    .badge { background: #ff8a5c; color: #fff; border: 2px solid #3a2414; border-radius: 10px; padding: 0 6px; font-size: 13px; }
+    .bar { flex: 1; min-width: 70px; height: 10px; border: 2px solid #3a2414; border-radius: 6px; background: #fff; overflow: hidden; }
+    .bar > div { height: 100%; background: linear-gradient(#ffe970, #ffb02e); transition: width .3s; }
+
+    /* 升级工坊 */
+    #shop { display: none; z-index: 5; }
+    .shop-box { background: #fff8ea; border: 4px solid #3a2414; border-radius: 22px; box-shadow: 0 8px 0 #3a2414; padding: 14px 16px;
+      width: min(92vw, 460px); max-height: 88vh; overflow-y: auto; color: #3a2414; text-align: left; }
+    .shop-box h3 { margin: 0 0 8px; font-size: 26px; text-align: center; }
+    .shop-stats { display: flex; align-items: center; gap: 8px; font-weight: 800; }
+    .shop-stats .badge { font-size: 16px; }
+    .shop-sub { font-size: 13px; font-weight: 700; margin: 6px 0 10px; }
+    .cards { display: flex; flex-direction: column; gap: 8px; }
+    .card { display: flex; align-items: center; gap: 10px; background: #fff; border: 3px solid #3a2414; border-radius: 14px; padding: 8px 10px; }
+    .card.locked { opacity: .5; }
+    .c-icon { font-size: 30px; width: 40px; text-align: center; }
+    .c-body { flex: 1; display: flex; flex-direction: column; }
+    .c-body small { font-weight: 700; font-size: 13px; }
+    .c-body em { color: #2f9e44; font-style: normal; font-weight: 900; }
+    .lv { background: #59c26a; color: #fff; border-radius: 8px; padding: 0 5px; font-size: 12px; }
+    .up { font: inherit; font-weight: 900; font-size: 14px; border: 3px solid #3a2414; border-radius: 12px; background: #ffe970; padding: 6px 10px;
+      box-shadow: 0 3px 0 #3a2414; cursor: pointer; color: #3a2414; white-space: nowrap; }
+    .up:disabled { background: #ddd; color: #888; cursor: default; }
+    .up:not(:disabled):active { transform: translateY(3px); box-shadow: none; }
+    .shop-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; }
+    .shop-foot .big-btn { font-size: 20px; padding: 8px 28px; }
+    /* 拍脸 */
+    #face { display: none; z-index: 6; }
+    .face-box h3 { margin-bottom: 4px; }
+    #face-stage { position: relative; width: min(300px, 76vw); aspect-ratio: 1; margin: 6px auto; border: 4px solid #3a2414; border-radius: 50%;
+      overflow: hidden; background: #ffe9cf; display: flex; align-items: center; justify-content: center; }
+    #face-video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+    #face-editor { width: 100%; height: 100%; touch-action: none; cursor: grab; }
+    #face-empty { text-align: center; font-weight: 800; font-size: 15px; line-height: 1.6; padding: 20px; }
+    #face-empty b { font-size: 46px; display: block; }
+    #face-status { text-align: center; min-height: 20px; font-size: 14px; font-weight: 800; }
+    #face-zoom-row { display: flex; align-items: center; gap: 8px; justify-content: center; font-size: 14px; font-weight: 800; margin: 6px 0; }
+    #face-zoom { width: 130px; accent-color: #ff8a5c; }
+    .face-btns { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin: 6px 0; }
+    .face-btns label.up { display: inline-block; }
+    #face-ok:disabled { opacity: .5; }
+    #btn-face img { width: 30px; height: 30px; border-radius: 50%; border: 2px solid #3a2414; vertical-align: middle; margin-right: 6px; object-fit: cover; }
+    /* 拍环境 */
+    #scan { display: none; z-index: 6; }
+    .scan-box { width: min(94vw, 560px); }
+    #scan-stage { position: relative; width: 100%; min-height: 200px; margin: 6px 0; border: 4px solid #3a2414; border-radius: 16px; overflow: hidden;
+      background: #ffe9cf; display: flex; align-items: center; justify-content: center; }
+    #scan-video, #scan-view { width: 100%; height: auto; max-height: 52vh; object-fit: contain; display: block; }
+    #scan-view { cursor: pointer; }
+    #scan-empty { text-align: center; font-weight: 800; font-size: 15px; line-height: 1.6; padding: 20px; }
+    #scan-empty b { font-size: 46px; display: block; }
+    #scan-status { text-align: center; min-height: 20px; font-size: 14px; font-weight: 800; }
+    #scan-list { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin: 6px 0; }
+    .chip { font: inherit; font-size: 13px; font-weight: 800; border: 2px solid #3a2414; border-radius: 20px; padding: 3px 10px; background: #fff; color: #3a2414; cursor: pointer; }
+    .chip.on { background: #ffe14a; }
+    #scan-ok:disabled { opacity: .5; }
+    .big-btn.green { background: #59c26a; font-size: 20px; }
+    .link { background: none; border: none; color: #a07050; text-decoration: underline; font: inherit; font-size: 13px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <div id="floaters"></div>
+  <div id="hurt"></div>
+
+  <div id="hud-left" class="panel">
+    <div id="hearts"></div>
+    <div id="xp"></div>
+    <div id="bugs"></div>
+  </div>
+  <div id="weapon" class="panel"></div>
+  <div id="boss" class="panel"><div id="boss-name"></div><div id="boss-bar"><div id="boss-fill"></div></div></div>
+  <div id="toast"></div>
+  <button id="btn-mute" class="panel">🔊</button>
+
+  <div id="joy"><div id="joy-knob"></div></div>
+  <div id="btn-attack" class="btn touch">⚔️</div>
+  <div id="btn-jump" class="btn touch">⤒</div>
+  <div id="btn-swap" class="btn touch">👊</div>
+  <div id="keys-hint">WASD 移动 · 空格 跳（可二段跳）<br />J / 点击 攻击 · Q 换武器 · 拖动鼠标 转镜头</div>
+
+  <div id="start" class="overlay">
+    <h1>迷你世界</h1>
+    <h2 id="start-level">第 1 关 · 书桌大冒险</h2>
+    <p id="start-intro">你被缩小成了一个小人！<br />在巨大的书桌上寻找武器和装备，<br />打败所有虫子，最后挑战 <b>独角仙大王</b>！</p>
+    <div id="start-stats"></div>
+    <div class="btn-row">
+      <button id="btn-start" class="big-btn">开始冒险</button>
+      <button id="btn-shop-start" class="big-btn alt">🔧 升级工坊</button>
+      <button id="btn-face" class="big-btn alt">📸 拍我的脸</button>
+    </div>
+    <div class="btn-row" style="margin-top:12px">
+      <button id="btn-scan" class="big-btn alt green">🌍 拍环境做关卡</button>
+      <button id="btn-level" class="big-btn alt green" hidden></button>
+    </div>
+  </div>
+
+  <div id="win" class="overlay">
+    <h1>过关啦！</h1>
+    <h2>这里的虫子全部被打败了</h2>
+    <p>获得经验：<b id="win-xp">0</b>（星星 ⭐ +<span id="win-stars">0</span>）<br />用时：<b id="win-time">0</b><span id="win-best"></span><br />
+      现在等级：<b id="win-lv">1</b> <span id="win-lvup"></span></p>
+    <div class="btn-row">
+      <button id="btn-shop-win" class="big-btn alt">🔧 升级工坊</button>
+      <button id="btn-again" class="big-btn">再玩一次</button>
+    </div>
+  </div>
+
+  <div id="shop" class="overlay"></div>
+
+  <div id="face" class="overlay">
+    <div class="shop-box face-box">
+      <h3>📸 制作我的小人</h3>
+      <div id="face-stage">
+        <div id="face-empty"><b>🙂</b>拍一张正面自拍<br />脸要清楚、光线要亮</div>
+        <video id="face-video" playsinline muted hidden></video>
+        <canvas id="face-editor" width="300" height="300" hidden></canvas>
+      </div>
+      <div id="face-status"></div>
+      <div id="face-zoom-row"><span>缩放</span><input type="range" id="face-zoom" min="0.4" max="2.5" step="0.01" value="1" />
+        <label><input type="checkbox" id="face-toon" checked /> 卡通滤镜</label></div>
+      <div class="face-btns">
+        <button class="up" id="face-cam">📷 打开相机</button>
+        <button class="up" id="face-snap" hidden>⭕ 拍照</button>
+        <label class="up" for="face-file">🖼️ 选择照片</label>
+        <input type="file" id="face-file" accept="image/*" hidden />
+      </div>
+      <div class="shop-foot">
+        <button class="link" id="face-reset">恢复卡通脸</button>
+        <div><button class="link" id="face-cancel">取消</button> <button class="big-btn" id="face-ok">用这张脸</button></div>
+      </div>
+      <div style="text-align:center;font-size:12px;opacity:.7;margin-top:6px">照片只在你的手机里处理，不会上传</div>
+    </div>
+  </div>
+
+  <div id="scan" class="overlay">
+    <div class="shop-box scan-box">
+      <h3>🌍 拍环境做关卡</h3>
+      <div id="scan-stage">
+        <div id="scan-empty"><b>🏠</b>拍一张桌面或房间的照片<br />AI 会认出杯子、书、手机、瓶子、椅子…<br />变成巨大的关卡！</div>
+        <video id="scan-video" playsinline muted hidden></video>
+        <canvas id="scan-view" hidden></canvas>
+      </div>
+      <div id="scan-status"></div>
+      <div id="scan-list"></div>
+      <div class="face-btns">
+        <button class="up" id="scan-cam">📷 打开相机</button>
+        <button class="up" id="scan-snap" hidden>⭕ 拍照</button>
+        <label class="up" for="scan-file">🖼️ 选择照片</label>
+        <input type="file" id="scan-file" accept="image/*" hidden />
+      </div>
+      <div class="shop-foot">
+        <button class="link" id="scan-cancel">取消</button>
+        <button class="big-btn" id="scan-ok">生成关卡</button>
+      </div>
+      <div style="text-align:center;font-size:12px;opacity:.7;margin-top:6px">照片只在你的设备里处理，不会上传</div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
