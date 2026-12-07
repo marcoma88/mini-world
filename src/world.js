@@ -1,6 +1,47 @@
 import * as THREE from 'three';
-import { part, toon, canvasTexture } from './toon.js';
+import { part, toon, canvasTexture, addSkinnedOutline } from './toon.js';
 import { addBox, addCyl, clearColliders } from './physics.js';
+import { gltfLoader } from './gltf.js';
+
+// Blender 做的书桌道具 + 烘焙好的桌面接触阴影（scripts/blender/desk.py 生成）
+// 载入失败就用原本的简易道具
+let DESK_PROPS = null, DESK_AO = null;
+try {
+  [DESK_PROPS, DESK_AO] = await Promise.all([
+    gltfLoader.loadAsync('models/desk_props.glb'),
+    new THREE.TextureLoader().loadAsync('models/desk_ao.png'),
+  ]);
+} catch (e) {
+  console.warn('书桌道具模型载入失败，改用简易道具', e);
+}
+
+/** Blender 道具：一个卡通材质 + 一个发光材质，全部只要 3 次绘制 */
+function addDeskProps(scene) {
+  const model = DESK_PROPS.scene;
+  const meshes = [];
+  model.traverse((o) => { if (o.isMesh) meshes.push(o); });
+  for (const m of meshes) {
+    if (m.material.name === 'Glow') {
+      m.material = new THREE.MeshBasicMaterial({ vertexColors: true });
+    } else {
+      m.material = toon(0xffffff, { vertexColors: true });
+      m.castShadow = true;
+      addSkinnedOutline(m, 0.05);
+    }
+    m.receiveShadow = true;
+  }
+  scene.add(model);
+  // 桌面上的接触阴影：一张贴在桌面上的「正片叠底」图
+  DESK_AO.colorSpace = THREE.SRGBColorSpace;
+  const ao = new THREE.Mesh(
+    new THREE.PlaneGeometry(70, 44),
+    new THREE.MeshBasicMaterial({ map: DESK_AO, blending: THREE.MultiplyBlending, premultipliedAlpha: true, transparent: true, depthWrite: false }),
+  );
+  ao.rotation.x = -Math.PI / 2;
+  ao.position.y = 0.01;
+  ao.renderOrder = -1;
+  scene.add(ao);
+}
 
 // 第一关：书桌大冒险。桌面 y=0，范围 x -35..35, z -22..22
 export const DESK = { minX: -35, maxX: 35, minZ: -22, maxZ: 22 };
@@ -107,6 +148,43 @@ export function buildRoom(scene, opts = {}) {
 /** 第 1 关：书桌大冒险 */
 export function buildDeskLevel(scene) {
   buildRoom(scene);
+  if (DESK_PROPS) {
+    addDeskProps(scene);
+    addDeskColliders();
+  } else {
+    buildSimpleDeskProps(scene);
+  }
+  // 台灯的暖光（两种道具都用）
+  const lampLight = new THREE.PointLight(0xffd27a, 120, 40, 1.6);
+  lampLight.position.set(-23.4, 10.8, -14);
+  scene.add(lampLight);
+
+  // ---------- Boss 竞技场：粉笔圈 ----------
+  const ring = new THREE.Mesh(new THREE.RingGeometry(9.5, 10.2, 48), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6 }));
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.set(24, 0.02, 3);
+  scene.add(ring);
+
+  return LEVEL1;
+}
+
+/** 碰撞箱：跟原本简易道具完全一样（玩法不变） */
+function addDeskColliders() {
+  addBox(-10, 0.6, 0, 8, 1.2, 8);        // 书 1
+  addBox(-9, 1.8, 0.5, 6, 1.2, 6);       // 书 2
+  addBox(-7, 3.0, -0.3, 4.5, 1.2, 5);    // 书 3
+  addBox(-1.125, 3.75, 0, 9.25, 0.3, 2.4); // 尺子桥
+  addBox(6, 1.95, 0, 6, 3.9, 6);         // 纸巾盒
+  addBox(6, 0.45, 7, 14.6, 0.9, 0.9);    // 铅笔
+  addCyl(12, -10, 2.5, 0, 5.5);          // 咖啡杯
+  addBox(17, 0.75, -3, 3, 1.5, 3);       // 便利贴
+  addBox(-2, 0.2, -13, 5, 0.4, 9);       // 手机
+  addCyl(-27, -16, 2.6, 0, 0.6);         // 台灯底座
+  addCyl(-27, -16, 0.3, 0.6, 12.3);      // 台灯杆
+}
+
+/** 原本的简易道具（Blender 模型载入失败时用） */
+function buildSimpleDeskProps(scene) {
 
   // ---------- 书本楼梯 ----------
   book(scene, -10, 0.6, 0, 8, 1.2, 8, 0xe2574c);
@@ -198,9 +276,6 @@ export function buildDeskLevel(scene) {
   const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.9, 16, 12), new THREE.MeshBasicMaterial({ color: 0xfff3b0 }));
   bulb.position.set(-23.4, 10.8, -14);
   scene.add(bulb);
-  const lampLight = new THREE.PointLight(0xffd27a, 120, 40, 1.6);
-  lampLight.position.copy(bulb.position);
-  scene.add(lampLight);
 
   // ---------- 散落的回形针（装饰） ----------
   for (const [x, z, r] of [[-20, -4, 0.3], [0, 17, 1.4], [26, 16, 2.2], [-15, -18, 0.9]]) {
@@ -210,14 +285,6 @@ export function buildDeskLevel(scene) {
     clip.position.set(x, 0.07, z);
     scene.add(clip);
   }
-
-  // ---------- Boss 竞技场：粉笔圈 ----------
-  const ring = new THREE.Mesh(new THREE.RingGeometry(9.5, 10.2, 48), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6 }));
-  ring.rotation.x = -Math.PI / 2;
-  ring.position.set(24, 0.02, 3);
-  scene.add(ring);
-
-  return LEVEL1;
 }
 
 // 关卡里的道具和敌人位置

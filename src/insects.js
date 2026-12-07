@@ -1,12 +1,54 @@
 import * as THREE from 'three';
-import { part } from './toon.js';
+import { part, toon, addSkinnedOutline } from './toon.js';
 import { groundHeightAt, blockedAt } from './physics.js';
+import { gltfLoader } from './gltf.js';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 
 export const INSECT_TYPES = {
   ant:     { name: '蚂蚁',     hp: 3,  speed: 3.2, dmg: 1, r: 0.5, aggro: 7,  atkRange: 1.2, atkCd: 1.1, xp: 10 },
   ladybug: { name: '瓢虫',     hp: 8,  speed: 2.0, dmg: 2, r: 0.75, aggro: 6, atkRange: 1.5, atkCd: 1.5, xp: 25 },
   beetle:  { name: '独角仙大王', hp: 40, speed: 2.4, dmg: 3, r: 1.5, aggro: 13, atkRange: 2.6, atkCd: 1.6, xp: 120, boss: true },
 };
+
+// Blender 做的虫子模型（scripts/blender/insects.py 生成）；载入失败就用原本的简易虫子
+const ASSETS = {};
+await Promise.all(Object.keys(INSECT_TYPES).map(async (t) => {
+  try {
+    ASSETS[t] = await gltfLoader.loadAsync(`models/${t}.glb`);
+  } catch (e) {
+    console.warn(`${t}.glb 载入失败，改用简易模型`, e);
+  }
+}));
+const OUTLINE_T = { ant: 0.014, ladybug: 0.018, beetle: 0.035 };
+const DIE_TIME = 0.9;
+
+/** 复制一只有骨架的虫子：1 个材质（顶点颜色）+ 描边，所以每只只要 2 次绘制 */
+function buildRigged(type) {
+  const asset = ASSETS[type];
+  const mesh = new THREE.Group();
+  const model = SkeletonUtils.clone(asset.scene);
+  mesh.add(model);
+  const mat = toon(0xffffff, { vertexColors: true, side: THREE.DoubleSide });
+  const skinned = [];
+  model.traverse((o) => { if (o.isSkinnedMesh) skinned.push(o); });
+  for (const o of skinned) {
+    o.material = mat;
+    o.castShadow = true;
+    o.frustumCulled = false;
+    addSkinnedOutline(o, OUTLINE_T[type]);
+  }
+  const mixer = new THREE.AnimationMixer(model);
+  const acts = {};
+  for (const clip of asset.animations) {
+    const name = clip.name.split('|').pop();
+    const a = mixer.clipAction(clip);
+    a.play();
+    a.setEffectiveWeight(name === 'idle' ? 1 : 0);
+    acts[name] = { a, w: name === 'idle' ? 1 : 0, dur: clip.duration };
+  }
+  for (const n of ['attack', 'die']) if (acts[n]) acts[n].a.timeScale = 0; // 由程序直接控制播放到哪里
+  return { mesh, mixer, acts, mats: [mat] };
+}
 
 function legs(group, color, count, spread, len, y, thick = 0.035) {
   const list = [];
@@ -131,11 +173,22 @@ export class Insect {
     this.state = 'idle';
     this.stateT = 0;
 
-    const { mesh, legs } = BUILDERS[type]();
-    this.mesh = mesh;
-    this.legs = legs;
-    this.mats = [];
-    mesh.traverse((o) => { if (o.isMesh && o.material.isMeshToonMaterial) this.mats.push(o.material); });
+    if (ASSETS[type]) {
+      const r = buildRigged(type);
+      this.mesh = r.mesh;
+      this.mixer = r.mixer;
+      this.acts = r.acts;
+      this.mats = r.mats;
+      this.legs = [];
+      this.atkT = -1;
+    } else {
+      const { mesh, legs } = BUILDERS[type]();
+      this.mesh = mesh;
+      this.legs = legs;
+      this.mats = [];
+      mesh.traverse((o) => { if (o.isMesh && o.material.isMeshToonMaterial) this.mats.push(o.material); });
+    }
+    const mesh = this.mesh;
     mesh.position.copy(this.pos);
     scene.add(mesh);
     this.scene = scene;
@@ -162,14 +215,61 @@ export class Insect {
     if (this.state === 'idle') this.state = 'chase';
     if (this.hp <= 0) {
       this.dead = true;
-      this.scene.remove(this.mesh);
+      // 有骨架的虫子：翻肚子倒下再消失；简易虫子直接消失
+      if (this.mixer) this.dieT = 0;
+      else this.scene.remove(this.mesh);
       return true;
     }
     return false;
   }
 
+  /** 倒下的动画（翻过来、缩小、消失） */
+  updateDying(dt) {
+    if (this.dieT == null) return;
+    this.dieT += dt;
+    const die = this.acts.die;
+    for (const n in this.acts) this.acts[n].a.setEffectiveWeight(n === 'die' ? 1 : 0);
+    die.a.time = Math.min(this.dieT / (DIE_TIME * 0.7), 1) * die.dur * 0.999;
+    const k = Math.max(0, (this.dieT - DIE_TIME * 0.7) / (DIE_TIME * 0.3));
+    this.mesh.scale.setScalar(Math.max(0.01, 1 - k));
+    this.flash = Math.max(0, this.flash - dt);
+    this.mats[0].emissive.setHex(this.flash > 0 ? 0xffffff : 0x000000);
+    this.mixer.update(dt);
+    if (this.dieT >= DIE_TIME) {
+      this.scene.remove(this.mesh);
+      this.dieT = null;
+    }
+  }
+
+  /** 有骨架的虫子：按状态平滑切换动作 */
+  animateRig(dt, moving, speed) {
+    const acts = this.acts;
+    const base = this.state === 'windup' && acts.windup ? 'windup'
+      : this.state === 'charge' && acts.charge ? 'charge'
+      : moving ? 'walk' : 'idle';
+    if (this.atkT >= 0) this.atkT += dt / acts.attack.dur;
+    if (this.atkT >= 1) this.atkT = -1;
+    const atkW = this.atkT >= 0 ? Math.sin(Math.min(this.atkT, 1) * Math.PI) ** 0.35 : 0;
+    acts.attack.a.time = Math.max(0, this.atkT) * acts.attack.dur;
+    const k = 1 - Math.exp(-dt * 10);
+    for (const n in acts) {
+      if (n === 'attack' || n === 'die') continue;
+      const s = acts[n];
+      s.w += ((n === base ? 1 : 0) - s.w) * k;
+      s.a.setEffectiveWeight(s.w * (1 - atkW));
+    }
+    acts.attack.a.setEffectiveWeight(atkW);
+    acts.die.a.setEffectiveWeight(0);
+    // 走路动画的快慢跟着实际速度（走得慢就小碎步）
+    acts.walk.a.timeScale = THREE.MathUtils.clamp(speed * 0.34, 0.3, 2);
+    this.mixer.update(dt);
+  }
+
   update(dt, player) {
-    if (this.dead) return;
+    if (this.dead) {
+      if (this.mixer) this.updateDying(dt);
+      return;
+    }
     const p = player.body.pos;
     const dx = p.x - this.pos.x, dz = p.z - this.pos.z;
     const dist = Math.hypot(dx, dz);
@@ -204,6 +304,7 @@ export class Insect {
       if (dist < d.atkRange && this.cd <= 0) {
         this.cd = d.atkCd;
         this.lunge = 0.3;
+        this.atkT = 0;
         this.attacked = player.takeDamage(d.dmg, this.pos);
       }
       if (d.boss && this.cd <= 0 && dist > 4 && dist < 11 && this.stateT > 2.5) {
@@ -249,12 +350,13 @@ export class Insect {
     if (this.state !== 'windup') this.mesh.position.copy(this.pos);
     else this.mesh.position.y = this.pos.y;
     this.mesh.rotation.y = this.facing;
-    this.legs.forEach((l, i) => (l.rotation.x = Math.sin(this.walkT + (i % 2 ? Math.PI : 0) + i) * 0.5));
+    if (this.mixer) this.animateRig(dt, moving, speed);
+    else this.legs.forEach((l, i) => (l.rotation.x = Math.sin(this.walkT + (i % 2 ? Math.PI : 0) + i) * 0.5));
     this.lunge = Math.max(0, this.lunge - dt);
     const lungeOff = Math.sin((this.lunge / 0.3) * Math.PI) * (d.boss ? 0.8 : 0.35);
     this.mesh.position.x += Math.sin(this.facing) * lungeOff;
     this.mesh.position.z += Math.cos(this.facing) * lungeOff;
-    if (this.state === 'windup') this.mesh.rotation.x = -0.25;
+    if (this.state === 'windup' && !this.mixer) this.mesh.rotation.x = -0.25;
     else this.mesh.rotation.x = 0;
 
     // 被打中时压扁再弹回来

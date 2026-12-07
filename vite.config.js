@@ -32,7 +32,7 @@ export default defineConfig(({ mode }) => ({
       },
       workbox: {
         // 游戏本体：安装时就全部存起来，离线也能玩
-        globPatterns: ['**/*.{js,css,html,png}'],
+        globPatterns: ['**/*.{js,css,html,png,glb}'],
         globIgnores: ['mediapipe-wasm/**'],
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
         // AI 模型和程序比较大（约 20MB）：第一次用到时才下载，之后存起来离线可用

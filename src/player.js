@@ -1,11 +1,29 @@
 import * as THREE from 'three';
-import { part, toon, canvasTexture } from './toon.js';
+import { part, toon, canvasTexture, addSkinnedOutline } from './toon.js';
 import { moveBody } from './physics.js';
 import { WEAPONS, buildWeaponMesh, buildShieldMesh } from './items.js';
+import { gltfLoader } from './gltf.js';
 
 const SPEED = 6.5;
 const JUMP = 9.2;
 const DOUBLE_JUMP = 8;
+
+// Blender 做的小人（scripts/blender/character.py 生成）；载入失败就用原本的简易小人
+let ASSET = null;
+try {
+  ASSET = await gltfLoader.loadAsync('models/player.glb');
+} catch (e) {
+  console.warn('player.glb 载入失败，改用简易小人', e);
+}
+
+// 下半身的骨头：跑跳时永远跟着基本动作；上半身可以被挥打动作盖过去
+const LOWER = new Set(['root', 'hips', 'leg_L', 'leg_R', 'foot_L', 'foot_R']);
+const BASE_ANIMS = ['idle', 'run', 'jump', 'celebrate'];
+
+function splitClip(clip, lower) {
+  const tracks = clip.tracks.filter((t) => LOWER.has(t.name.split('.')[0]) === lower);
+  return new THREE.AnimationClip(`${clip.name}_${lower ? 'lo' : 'up'}`, clip.duration, tracks);
+}
 
 /** 默认卡通脸（第 3 步会换成手机拍的真人脸） */
 export function defaultFace() {
@@ -48,7 +66,73 @@ export class Player {
     this.flip = 1;
     this.events = []; // 给音效/特效用：jump, djump, land, swing
     this.groundY = 0;
-    this.buildModel(scene);
+    if (ASSET) this.buildRigModel(scene);
+    else this.buildModel(scene);
+    this.buildBlob(scene);
+  }
+
+  /** Blender 小人：一个骨架、3 种材质、6 个动画 */
+  buildRigModel(scene) {
+    const g = (this.root = new THREE.Group());
+    scene.add(g);
+    const model = ASSET.scene;
+    g.add(model);
+    const bones = (this.bones = {});
+    const meshes = [];
+    model.traverse((o) => {
+      if (o.isBone) bones[o.name] = o;
+      if (o.isSkinnedMesh) meshes.push(o);
+    });
+    this.skinMats = [];
+    for (const m of meshes) {
+      const kind = m.material.name;
+      if (kind === 'Face') {
+        // 照片脸的贴图是上下颠倒存的，把脸的 UV 翻过来就对上了
+        const uv = m.geometry.attributes.uv;
+        for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - uv.getY(i));
+        m.material = this.faceMat = toon(0xffffff, { map: defaultFace() });
+      } else if (kind === 'Skin') {
+        m.material = toon(0xffd9b8);
+        this.skinMats.push(m.material);
+      } else {
+        m.material = toon(0xffffff, { vertexColors: true });
+      }
+      m.castShadow = m.receiveShadow = true;
+      m.frustumCulled = false;
+      if (kind !== 'Face') addSkinnedOutline(m, 0.022);
+    }
+
+    // 武器挂右手、盾牌挂左手（位置用身体方向来写，换算到骨头里）
+    g.updateMatrixWorld(true);
+    const attach = (bone, pos, euler) => {
+      const obj = new THREE.Group();
+      const want = new THREE.Matrix4().compose(pos, new THREE.Quaternion().setFromEuler(euler), new THREE.Vector3(1, 1, 1));
+      new THREE.Matrix4().copy(bone.matrixWorld).invert().multiply(want).decompose(obj.position, obj.quaternion, obj.scale);
+      bone.add(obj);
+      return obj;
+    };
+    this.hold = attach(bones.hand_R, new THREE.Vector3(-0.34, 0.54, 0.02), new THREE.Euler(Math.PI / 2, 0, 0));
+    this.shieldHold = attach(bones.arm_L, new THREE.Vector3(0.42, 0.67, 0.05), new THREE.Euler(0, 0, -Math.PI / 2));
+
+    // 动画：基本动作分上下半身，挥打/弹弓只动上半身
+    const clips = Object.fromEntries(ASSET.animations.map((c) => [c.name, c]));
+    const mixer = (this.mixer = new THREE.AnimationMixer(model));
+    this.base = {};
+    for (const n of BASE_ANIMS) {
+      const lo = mixer.clipAction(splitClip(clips[n], true));
+      const up = mixer.clipAction(splitClip(clips[n], false));
+      lo.play();
+      up.play();
+      this.base[n] = { lo, up, w: n === 'idle' ? 1 : 0 };
+    }
+    this.strike = {};
+    for (const n of ['attack', 'shoot']) {
+      const a = mixer.clipAction(splitClip(clips[n], false));
+      a.timeScale = 0; // 由 attackT 直接控制播放到哪里
+      a.play();
+      this.strike[n] = a;
+    }
+    this.strikeW = 0;
   }
 
   buildModel(scene) {
@@ -126,7 +210,9 @@ export class Player {
     tuft.position.set(0.05, 0.47, 0.05);
     tuft.rotation.z = -0.4;
     head.add(tuft);
+  }
 
+  buildBlob(scene) {
     // 脚下的影子圈，帮助判断跳跃落点
     const blob = new THREE.Mesh(new THREE.CircleGeometry(0.4, 20), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.25, depthWrite: false }));
     blob.rotation.x = -Math.PI / 2;
@@ -247,7 +333,53 @@ export class Player {
     this.root.position.copy(b.pos);
     this.root.rotation.set(0, this.facing, 0);
     this.root.visible = this.invuln <= 0 || Math.floor(this.invuln * 12) % 2 === 0;
+    // 二段跳转圈
+    if (this.flip < 1) {
+      this.flip += dt * 2.6;
+      this.root.rotation.y += Math.min(this.flip, 1) * Math.PI * 2;
+    }
+    if (this.attackT >= 0) {
+      const w = WEAPONS[this.weapon];
+      this.attackT += dt / Math.min(w.cd, 0.4);
+      if (this.attackT >= 1) this.attackT = -1;
+    }
+    if (this.mixer) this.animateRig(dt, moving);
+    else this.animateSimple(dt, moving);
 
+    this.blob.position.set(b.pos.x, this.groundY + 0.03, b.pos.z);
+    const hgt = Math.max(0, b.pos.y - this.groundY);
+    this.blob.scale.setScalar(Math.max(0.4, 1 - hgt * 0.12));
+  }
+
+  /** Blender 小人：按状态平滑切换动画权重 */
+  animateRig(dt, moving) {
+    const b = this.body;
+    const state = this.celebrate ? 'celebrate' : !b.grounded ? 'jump' : moving ? 'run' : 'idle';
+    const k = 1 - Math.exp(-dt * 12);
+    const attacking = this.attackT >= 0 && !this.celebrate;
+    this.strikeW += ((attacking ? 1 : 0) - this.strikeW) * (1 - Math.exp(-dt * (attacking ? 40 : 10)));
+    const ranged = WEAPONS[this.weapon].ranged;
+    if (attacking) {
+      this.lastStrike = ranged ? 'shoot' : 'attack';
+      const a = this.strike[this.lastStrike];
+      a.time = Math.min(this.attackT, 0.999) * a.getClip().duration;
+    }
+    for (const n of BASE_ANIMS) {
+      const s = this.base[n];
+      s.w += ((n === state ? 1 : 0) - s.w) * k;
+      s.lo.setEffectiveWeight(s.w);
+      s.up.setEffectiveWeight(s.w * (1 - this.strikeW));
+    }
+    for (const n in this.strike) this.strike[n].setEffectiveWeight(n === (this.lastStrike ?? 'attack') ? this.strikeW : 0);
+    // 跑步速度跟着实际移动速度
+    const sp = Math.hypot(b.vel.x, b.vel.z);
+    this.base.run.lo.timeScale = this.base.run.up.timeScale = THREE.MathUtils.clamp(sp / SPEED, 0.6, 1.25);
+    this.mixer.update(dt);
+  }
+
+  /** 原本的简易小人动画（模型载入失败时用） */
+  animateSimple(dt, moving) {
+    const b = this.body;
     if (moving && b.grounded) this.walkT += dt * 11;
     else this.walkT *= 0.9;
     const s = Math.sin(this.walkT);
@@ -260,11 +392,6 @@ export class Player {
       this.legs[0].rotation.x = -0.5;
       this.legs[1].rotation.x = 0.3;
       this.arms[0].rotation.x = -2.4;
-    }
-    // 二段跳转圈
-    if (this.flip < 1) {
-      this.flip += dt * 2.6;
-      this.root.rotation.y += Math.min(this.flip, 1) * Math.PI * 2;
     }
 
     if (this.celebrate) {
@@ -279,22 +406,16 @@ export class Player {
     }
     if (this.attackT >= 0) {
       const w = WEAPONS[this.weapon];
-      this.attackT += dt / Math.min(w.cd, 0.4);
       const p = Math.min(this.attackT, 1);
       if (w.ranged) this.arms[1].rotation.x = -Math.PI / 2 - Math.sin(p * Math.PI) * 0.3;
       else {
         const e = 1 - Math.pow(1 - p, 3);
         this.arms[1].rotation.x = -2.9 + e * 2.7;
       }
-      if (this.attackT >= 1) this.attackT = -1;
     } else {
       this.arms[1].rotation.x = this.weapon === 'slingshot' ? -0.4 : s * 0.6;
     }
     // 盾牌举在身前
     this.arms[0].rotation.z = this.hasShield ? -0.2 : 0;
-
-    this.blob.position.set(b.pos.x, this.groundY + 0.03, b.pos.z);
-    const hgt = Math.max(0, b.pos.y - this.groundY);
-    this.blob.scale.setScalar(Math.max(0.4, 1 - hgt * 0.12));
   }
 }

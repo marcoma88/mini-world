@@ -31,6 +31,37 @@ export function outline(mesh, t = 0.035) {
   return mesh;
 }
 
+// 描边：顺着法线往外推一点的反向外壳（骨架模型、Blender 道具都能用；每种粗细一个材质）
+const skinOutlineMats = new Map();
+export function addSkinnedOutline(mesh, t = 0.022) {
+  let mat = skinOutlineMats.get(t);
+  if (!mat) {
+    mat = new THREE.MeshBasicMaterial({ color: 0x3a2414, side: THREE.BackSide });
+    // 在「相机空间」往外推：粗细就是真实的世界单位，不受模型压缩（量化缩放）影响
+    mat.onBeforeCompile = (sh) => {
+      sh.vertexShader = sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
+	#ifdef USE_SKINNING
+		vec3 olN = objectNormal;
+	#else
+		vec3 olN = normal;
+	#endif
+	mvPosition.xyz += normalize(normalMatrix * olN) * ${t.toFixed(4)};
+	gl_Position = projectionMatrix * mvPosition;`);
+    };
+    mat.customProgramCacheKey = () => `skin-outline-${t}`;
+    skinOutlineMats.set(t, mat);
+  }
+  const o = mesh.isSkinnedMesh ? new THREE.SkinnedMesh(mesh.geometry, mat) : new THREE.Mesh(mesh.geometry, mat);
+  o.position.copy(mesh.position);
+  o.quaternion.copy(mesh.quaternion);
+  o.scale.copy(mesh.scale);
+  if (mesh.isSkinnedMesh) o.bind(mesh.skeleton, mesh.bindMatrix);
+  o.frustumCulled = false;
+  o.raycast = () => {};
+  mesh.parent.add(o);
+  return o;
+}
+
 /** 快捷建一个带描边、有阴影的卡通零件 */
 export function part(geo, color, { t = 0.035, noOutline = false, extra } = {}) {
   const m = new THREE.Mesh(geo, toon(color, extra));
